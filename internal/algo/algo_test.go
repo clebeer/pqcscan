@@ -113,3 +113,32 @@ func TestSig(t *testing.T) {
 		t.Errorf("%+v", a)
 	}
 }
+
+func TestLevelsAndUnknown(t *testing.T) {
+	levels := map[string]int{"ML-DSA-44": 2, "ML-DSA-65": 3, "ML-DSA-87": 5, "SLH-DSA-SHA2-128s": 1, "SLH-DSA-SHAKE-192f": 3,
+		"SLH-DSA-SHA2-256s": 5, "falcon1024": 5}
+	for name, want := range levels {
+		if a := LookupSig(name); a.Category != PQC || a.NISTLevel != want {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+	if a := LookupSSH("hostkey", "ssh-mldsa-65"); a.Category != PQC || a.NISTLevel != 3 {
+		t.Errorf("%+v", a)
+	}
+	for _, name := range []string{"OID 1.3.9999.3.6", "", "0"} {
+		if a := LookupSig(name); a.Category != Unknown {
+			t.Errorf("%q deveria ser desconhecido: %+v", name, a)
+		}
+	}
+	if LookupSSH("kex", "gss-group1-sha1-toWM5Slw5Ew8Mqkay+al2g==").Weak == "" {
+		t.Error("gss-group1-sha1 deveria ser fraco")
+	}
+	if LookupSSH("cipher", "aes256-ctr").Primitive != "block-cipher" {
+		t.Error("AES-CTR é cifra de bloco")
+	}
+	for name, id := range map[string]uint16{"brainpoolP256r1tls13": 31, "brainpoolP384r1tls13": 32, "brainpoolP512r1tls13": 33} {
+		if g, ok := LookupTLSGroup(name); !ok || g.ID != id || g.Category != Classical {
+			t.Errorf("%s: %+v", name, g)
+		}
+	}
+}

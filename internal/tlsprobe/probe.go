@@ -57,7 +57,11 @@ func (p *prober) conn() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.SetDeadline(time.Now().Add(p.timeout))
+	deadline := time.Now().Add(p.timeout)
+	if d, ok := p.ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d // o tempo por alvo também limita cada conexão
+	}
+	c.SetDeadline(deadline)
 	return c, nil
 }
 
@@ -195,6 +199,7 @@ func Probe(ctx context.Context, dial Dialer, serverName string, timeout time.Dur
 	}
 
 	// 3. Grupos: um por conexão; só conta se o servidor o selecionar.
+	found := map[string]bool{}
 	if has13 {
 		for _, g := range algo.TLSGroups() {
 			if ctx.Err() != nil {
@@ -203,10 +208,18 @@ func Probe(ctx context.Context, dial Dialer, serverName string, timeout time.Dur
 			rep, err := p.hello(VersionTLS13, tls13, []uint16{g.ID})
 			if err == nil && rep.Accepted() && rep.Version == VersionTLS13 && rep.Group == g.ID {
 				res.Groups = append(res.Groups, g.Name)
+				found[g.Name] = true
 			}
 		}
-	} else {
-		top := accepted[len(accepted)-1]
+	}
+	// Curvas aceitas em TLS <= 1.2 podem diferir das do 1.3 (p. ex. Brainpool).
+	var top uint16
+	for _, v := range accepted {
+		if v <= VersionTLS12 {
+			top = v
+		}
+	}
+	if top != 0 {
 		var ecdhe []uint16
 		for _, c := range algo.LegacyCiphers() {
 			if strings.HasPrefix(c.Name, "TLS_ECDHE_") {
@@ -217,8 +230,8 @@ func Probe(ctx context.Context, dial Dialer, serverName string, timeout time.Dur
 			if ctx.Err() != nil {
 				break
 			}
-			if strings.HasPrefix(g.Name, "ffdhe") {
-				continue // em TLS <= 1.2 o grupo DHE não é identificável
+			if g.ID > 30 || found[g.Name] {
+				continue // ffdhe (não identificável em TLS <= 1.2) e codepoints só do 1.3
 			}
 			f, err := p.flight(top, ecdhe, []uint16{g.ID})
 			if err == nil && f.Reply.Accepted() && f.Curve == g.ID {
@@ -231,8 +244,13 @@ func Probe(ctx context.Context, dial Dialer, serverName string, timeout time.Dur
 	res.Certs = p.certs(accepted[len(accepted)-1], legacy, legacyGroups)
 
 	// Uma varredura interrompida não pode ser gravada como se fosse completa.
+	// Já o estouro do tempo por alvo devolve o que foi coletado, marcado
+	// como incompleto.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		p.incomplete = true
 	}
 	res.Incomplete = p.incomplete
 	return res, nil

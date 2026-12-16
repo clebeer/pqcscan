@@ -139,8 +139,8 @@ func TestGenerateContent(t *testing.T) {
 		}
 		deps[d.Ref] = d.DependsOn
 	}
-	if len(deps["service:a.example:443"]) != 2 {
-		t.Errorf("serviço → protocolos: %v", deps["service:a.example:443"])
+	if len(deps["service:tls:a.example:443"]) != 2 {
+		t.Errorf("serviço → protocolos: %v", deps["service:tls:a.example:443"])
 	}
 	found := false
 	for _, x := range deps["crypto:protocol:a.example:443:tls:1.3"] {
@@ -202,5 +202,21 @@ func TestSameNameDifferentKindDoNotCollide(t *testing.T) {
 	}
 	if prim["crypto:algorithm:signature:RSA"] != "signature" || prim["crypto:algorithm:kex:RSA"] != "key-agree" {
 		t.Errorf("KEX 'RSA' de um servidor não pode redefinir a chave RSA de outro: %v", prim)
+	}
+}
+
+func TestSamePortBothProtocols(t *testing.T) {
+	s := model.ScanFile{Results: []model.ServiceResult{
+		{Target: model.Target{Host: "h", Port: 22, Proto: "ssh"}, Proto: "ssh", SSH: &model.SSHResult{Kex: []string{"curve25519-sha256"}}},
+		{Target: model.Target{Host: "h", Port: 22, Proto: "tls"}, Proto: "tls", TLS: &model.TLSResult{Versions: []string{"TLS1.3"}, Groups: []string{"x25519"}}},
+	}}
+	doc, err := Generate(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate(t, doc)
+	b := parse(t, doc)
+	if len(b.Services) != 2 || b.Services[0].BOMRef == b.Services[1].BOMRef {
+		t.Fatalf("os dois protocolos na mesma porta devem virar dois serviços: %+v", b.Services)
 	}
 }

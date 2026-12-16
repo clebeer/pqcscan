@@ -157,3 +157,29 @@ func TestRunEmpty(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestTargetFileEdgeCases(t *testing.T) {
+	got, err := ReadTargets(strings.NewReader("\xef\xbb\xbfExample.COM\nexample.com:443\nHTTPS://Outro.example/x\n"))
+	if err != nil || len(got) != 2 || got[0].Host != "example.com" || got[1].Host != "outro.example" || got[1].Proto != "tls" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := ParseTarget("http://x"); err == nil || !strings.Contains(err.Error(), "esquema") {
+		t.Fatalf("http:// deveria dar erro de esquema: %v", err)
+	}
+	long := "ok.example\n" + strings.Repeat("a", 2<<20) + "\n"
+	if _, err := ReadTargets(strings.NewReader(long)); err == nil || !strings.Contains(err.Error(), "linha 2") {
+		t.Fatalf("linha longa deveria citar a linha: %v", err)
+	}
+}
+
+func TestRunTargetBudget(t *testing.T) {
+	tarpit := listen(t, func(c net.Conn) { time.Sleep(5 * time.Second); c.Close() })
+	start := time.Now()
+	out := Run(context.Background(), []model.Target{tarpit}, Options{Concurrency: 1, Timeout: 2 * time.Second, TargetTimeout: 300 * time.Millisecond}, nil)
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("o tempo por alvo não foi respeitado: %v", d)
+	}
+	if out.Results[0].Error != "tempo limite do alvo excedido" {
+		t.Fatalf("%+v", out.Results[0])
+	}
+}

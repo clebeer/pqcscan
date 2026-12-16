@@ -20,6 +20,7 @@ const (
 	StatusVulnerable  Status = "vulnerable"
 	StatusClassical   Status = "classical"
 	StatusNotAssessed Status = "not_assessed"
+	StatusUnknown     Status = "unknown" // algoritmo não reconhecido
 )
 
 type Finding struct {
@@ -32,7 +33,7 @@ type Finding struct {
 
 type Assessment struct {
 	KexStatus  Status    // pqc | hybrid | vulnerable | not_assessed
-	AuthStatus Status    // pqc | classical | not_assessed
+	AuthStatus Status    // pqc | classical | unknown | not_assessed
 	Findings   []Finding // ordenados por severidade
 }
 
@@ -149,39 +150,98 @@ func (a *Assessment) restTLS(t *model.TLSResult, has func(string) bool) {
 	weak := map[string]string{}
 	for _, list := range t.Ciphers {
 		for _, name := range list {
+			var reasons []string
 			if c, ok := algo.LookupTLSCipher(name); ok && c.Weak != "" {
-				weak[name] = c.Weak
-			} else if parts := algo.SuiteAlgos(name); len(parts) > 0 && parts[0].Name == "RSA-KEX" {
-				weak[name] = parts[0].Weak
+				reasons = append(reasons, c.Weak)
+			}
+			if parts := algo.SuiteAlgos(name); len(parts) > 0 && parts[0].Name == "RSA-KEX" {
+				reasons = append(reasons, parts[0].Weak)
+			}
+			if len(reasons) > 0 {
+				weak[name] = strings.Join(reasons, "; ")
 			}
 		}
 	}
 	a.weak(weak, "as cipher suites")
 
-	if len(t.Certs) == 0 {
+	a.certs(t.Certs)
+}
+
+// certs avalia a autenticação pela cadeia enviada: a chave da folha e as
+// assinaturas de cada certificado. A assinatura de um certificado
+// autoassinado (raiz) não entra, pois a confiança nele não vem dela.
+func (a *Assessment) certs(chain []model.CertInfo) {
+	if len(chain) == 0 {
+		a.add("info", "CERT-NOT-COLLECTED", "Cadeia de certificados não coletada",
+			"Não foi possível concluir um handshake para ler os certificados (p. ex. o servidor só aceita grupos ou assinaturas que a ferramenta não negocia). A autenticação não foi avaliada.",
+			"Inspecionar o certificado deste serviço manualmente.")
 		return
 	}
-	leaf := t.Certs[0]
-	key, sig := algo.LookupSig(leaf.KeyAlg), algo.LookupSig(leaf.SigAlg)
-	if key.Category == algo.Classical {
+	leaf := chain[0]
+	key := algo.LookupSig(leaf.KeyAlg)
+	var classicalSigs, unknown []string
+	if key.Category == algo.Unknown {
+		unknown = append(unknown, "chave "+leaf.KeyAlg)
+	}
+	for _, c := range chain {
+		name := c.Subject
+		if name == "" {
+			name = "(sem titular)"
+		}
+		if c.KeyAlg == "RSA" && c.KeyBits > 0 && c.KeyBits < 2048 {
+			a.add("high", "CERT-RSA-SHORT", "Chave RSA curta em certificado",
+				fmt.Sprintf("%s: chave RSA de %d bits; o mínimo aceitável hoje é 2048.", name, c.KeyBits),
+				"Reemitir o certificado com chave de 2048 bits ou mais (ou ECDSA).")
+		}
+		if !c.NotAfter.IsZero() && c.NotAfter.Before(Now()) {
+			a.add("medium", "CERT-EXPIRED", "Certificado expirado",
+				name+" expirou em "+c.NotAfter.Format("2006-01-02")+".", "Renovar o certificado.")
+		}
+		if c.Subject != "" && c.Subject == c.Issuer {
+			continue
+		}
+		sig := algo.LookupSig(c.SigAlg)
+		switch sig.Category {
+		case algo.Classical:
+			classicalSigs = append(classicalSigs, c.SigAlg)
+		case algo.Unknown:
+			unknown = append(unknown, "assinatura "+c.SigAlg)
+		}
+		if sig.Weak != "" {
+			a.add("medium", "CERT-WEAK-SIGNATURE", "Assinatura fraca em certificado: "+c.SigAlg,
+				name+": "+sig.Weak+".", "Reemitir o certificado com SHA-256 ou superior.")
+		}
+	}
+	const rec = "Acompanhar a oferta de certificados ML-DSA pela sua AC e incluir a troca no plano de migração."
+	switch {
+	case key.Category == algo.Classical:
 		a.AuthStatus = StatusClassical
 		a.add("medium", "PQC-AUTH-CLASSICAL", "Autenticação com algoritmo clássico",
-			fmt.Sprintf("O certificado usa chave %s e assinatura %s, forjáveis por um computador quântico. O risco só se concretiza quando tal computador existir (não é retroativo).", leaf.KeyAlg, leaf.SigAlg),
-			"Acompanhar a oferta de certificados ML-DSA pela sua AC e incluir a troca no plano de migração.")
-	} else {
+			fmt.Sprintf("O certificado usa chave %s e assinatura %s, forjáveis por um computador quântico. O risco só se concretiza quando tal computador existir (não é retroativo).", leaf.KeyAlg, leaf.SigAlg), rec)
+	case len(classicalSigs) > 0:
+		a.AuthStatus = StatusClassical
+		a.add("medium", "PQC-AUTH-CLASSICAL", "Cadeia de certificados com assinatura clássica",
+			fmt.Sprintf("A chave do certificado é %s, mas a cadeia é assinada com %s: quem forjar a assinatura da AC forja o certificado.", leaf.KeyAlg, strings.Join(dedup(classicalSigs), ", ")), rec)
+	case len(unknown) > 0:
+		a.AuthStatus = StatusUnknown
+		a.add("info", "CERT-UNKNOWN-ALGO", "Algoritmo de certificado não reconhecido",
+			"A ferramenta não reconhece: "+strings.Join(dedup(unknown), ", ")+". Não é possível afirmar se a autenticação resiste a um computador quântico.",
+			"Identificar o algoritmo pelo OID e classificá-lo manualmente.")
+	default:
 		a.AuthStatus = StatusPQC
 	}
-	if leaf.KeyAlg == "RSA" && leaf.KeyBits > 0 && leaf.KeyBits < 2048 {
-		a.add("high", "CERT-RSA-SHORT", "Chave RSA curta no certificado",
-			fmt.Sprintf("Chave RSA de %d bits; o mínimo aceitável hoje é 2048.", leaf.KeyBits), "Reemitir o certificado com chave de 2048 bits ou mais (ou ECDSA).")
+}
+
+func dedup(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range in {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
 	}
-	if sig.Weak != "" {
-		a.add("medium", "CERT-WEAK-SIGNATURE", "Assinatura fraca no certificado: "+leaf.SigAlg, "Certificado: "+sig.Weak+".", "Reemitir o certificado com SHA-256 ou superior.")
-	}
-	if !leaf.NotAfter.IsZero() && leaf.NotAfter.Before(Now()) {
-		a.add("medium", "CERT-EXPIRED", "Certificado expirado",
-			"Expirou em "+leaf.NotAfter.Format("2006-01-02")+".", "Renovar o certificado.")
-	}
+	return out
 }
 
 func assessSSH(s *model.SSHResult, a *Assessment) {

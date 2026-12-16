@@ -44,6 +44,9 @@ func (h *hsReader) fill() error {
 		if n != 2 {
 			return errNotTLS
 		}
+		if rec[0] == 1 && rec[1] != 0 {
+			return nil // alerta de aviso (p. ex. unrecognized_name): o handshake segue
+		}
 		return AlertError{rec[0], rec[1]}
 	case 22:
 		h.buf = append(h.buf, rec...)

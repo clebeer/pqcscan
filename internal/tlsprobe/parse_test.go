@@ -154,3 +154,34 @@ func TestBuildClientHello(t *testing.T) {
 		t.Error("SNI não deve conter IP")
 	}
 }
+
+func TestWarningAlertIsSkipped(t *testing.T) {
+	in := append(record(21, []byte{1, 112}), serverHello(0x0303, hrrRandom, 0x1301, ext13(0x11EC, false))...)
+	got, err := ReadServerReply(bytes.NewReader(in))
+	if err != nil || got.Kind != "hello_retry" || got.Group != 0x11EC {
+		t.Fatalf("alerta de aviso deveria ser ignorado: %+v %v", got, err)
+	}
+	// close_notify e alertas fatais continuam sendo recusa
+	for _, a := range [][]byte{{1, 0}, {2, 112}} {
+		if got, _ := ReadServerReply(bytes.NewReader(record(21, a))); got.Kind != "alert" {
+			t.Errorf("%v: %+v", a, got)
+		}
+	}
+}
+
+func TestPQNamesFromOID(t *testing.T) {
+	for oid, want := range map[string]string{"2.16.840.1.101.3.4.3.18": "ML-DSA-65", "2.16.840.1.101.3.4.3.20": "SLH-DSA-SHA2-128s",
+		"2.16.840.1.101.3.4.3.31": "SLH-DSA-SHAKE-256f", "1.3.9999.3.6": "OID 1.3.9999.3.6"} {
+		var o []int
+		for _, p := range bytes.Split([]byte(oid), []byte(".")) {
+			n := 0
+			for _, c := range p {
+				n = n*10 + int(c-'0')
+			}
+			o = append(o, n)
+		}
+		if got := oidName(o); got != want {
+			t.Errorf("%s: %s", oid, got)
+		}
+	}
+}

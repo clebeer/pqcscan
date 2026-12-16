@@ -1,6 +1,7 @@
 package assess
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -128,4 +129,64 @@ func TestIncompleteIsNotVulnerable(t *testing.T) {
 	if a.KexStatus != StatusHybrid || ids(a)["SCAN-INCOMPLETE"] != 1 {
 		t.Fatalf("%s %v", a.KexStatus, ids(a))
 	}
+}
+
+func TestCertChain(t *testing.T) {
+	future := time.Now().Add(time.Hour)
+	leafPQ := model.CertInfo{Subject: "CN=folha", Issuer: "CN=AC", KeyAlg: "ML-DSA-65", SigAlg: "ML-DSA-65", NotAfter: future}
+	cases := []struct {
+		name  string
+		chain []model.CertInfo
+		auth  Status
+		want  []string
+		not   []string
+	}{
+		{"folha PQC assinada por AC RSA", []model.CertInfo{{Subject: "CN=folha", Issuer: "CN=AC", KeyAlg: "ML-DSA-65", SigAlg: "SHA256-RSA", NotAfter: future}},
+			StatusClassical, []string{"PQC-AUTH-CLASSICAL"}, nil},
+		{"intermediária PQC assinada por raiz RSA", []model.CertInfo{leafPQ, {Subject: "CN=AC", Issuer: "CN=Raiz", KeyAlg: "ML-DSA-65", SigAlg: "SHA384-RSA", NotAfter: future}},
+			StatusClassical, []string{"PQC-AUTH-CLASSICAL"}, nil},
+		{"cadeia toda PQC", []model.CertInfo{leafPQ, {Subject: "CN=AC", Issuer: "CN=AC", KeyAlg: "ML-DSA-87", SigAlg: "ML-DSA-87", NotAfter: future}},
+			StatusPQC, nil, []string{"PQC-AUTH-CLASSICAL", "CERT-UNKNOWN-ALGO"}},
+		{"OID desconhecido", []model.CertInfo{{Subject: "CN=folha", Issuer: "CN=AC", KeyAlg: "OID 1.3.9999.3.6", SigAlg: "OID 1.3.9999.3.6", NotAfter: future}},
+			StatusUnknown, []string{"CERT-UNKNOWN-ALGO"}, []string{"PQC-AUTH-CLASSICAL"}},
+		{"sem cadeia", nil, StatusNotAssessed, []string{"CERT-NOT-COLLECTED"}, []string{"PQC-AUTH-CLASSICAL"}},
+		{"intermediária RSA curta e expirada", []model.CertInfo{
+			{Subject: "CN=folha", Issuer: "CN=AC", KeyAlg: "ECDSA", KeyBits: 256, SigAlg: "SHA256-RSA", NotAfter: future},
+			{Subject: "CN=AC", Issuer: "CN=Raiz", KeyAlg: "RSA", KeyBits: 1024, SigAlg: "SHA1-RSA", NotAfter: time.Now().Add(-time.Hour)}},
+			StatusClassical, []string{"CERT-RSA-SHORT", "CERT-EXPIRED", "CERT-WEAK-SIGNATURE"}, nil},
+		{"SHA-1 só na raiz autoassinada", []model.CertInfo{
+			{Subject: "CN=folha", Issuer: "CN=Raiz", KeyAlg: "ECDSA", KeyBits: 256, SigAlg: "ECDSA-SHA256", NotAfter: future},
+			{Subject: "CN=Raiz", Issuer: "CN=Raiz", KeyAlg: "RSA", KeyBits: 2048, SigAlg: "SHA1-RSA", NotAfter: future}},
+			StatusClassical, nil, []string{"CERT-WEAK-SIGNATURE"}},
+	}
+	for _, c := range cases {
+		a := Assess(tlsRes(func(r *model.TLSResult) { r.Certs = c.chain }))
+		got := ids(a)
+		if a.AuthStatus != c.auth {
+			t.Errorf("%s: auth=%s", c.name, a.AuthStatus)
+		}
+		for _, id := range c.want {
+			if got[id] == 0 {
+				t.Errorf("%s: faltou %s em %v", c.name, id, got)
+			}
+		}
+		for _, id := range c.not {
+			if got[id] != 0 {
+				t.Errorf("%s: %s não deveria aparecer", c.name, id)
+			}
+		}
+	}
+}
+
+func TestRSACBCSuiteShowsBothReasons(t *testing.T) {
+	a := Assess(tlsRes(func(r *model.TLSResult) { r.Ciphers["TLS1.2"] = []string{"TLS_RSA_WITH_AES_128_CBC_SHA"} }))
+	for _, f := range a.Findings {
+		if f.ID == "CRYPTO-WEAK-ALGO" {
+			if !strings.Contains(f.Detail, "CBC") || !strings.Contains(f.Detail, "sigilo futuro") {
+				t.Fatal(f.Detail)
+			}
+			return
+		}
+	}
+	t.Fatal("achado ausente")
 }

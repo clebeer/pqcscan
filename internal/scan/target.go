@@ -18,13 +18,16 @@ func ParseTarget(s string) (model.Target, error) {
 	var t model.Target
 	orig := s
 	s = strings.TrimSpace(s)
-	switch {
-	case strings.HasPrefix(s, "ssh://"):
-		t.Proto, s = "ssh", s[len("ssh://"):]
-	case strings.HasPrefix(s, "tls://"):
-		t.Proto, s = "tls", s[len("tls://"):]
-	case strings.HasPrefix(s, "https://"):
-		t.Proto, s = "tls", s[len("https://"):]
+	if i := strings.Index(s, "://"); i >= 0 {
+		switch scheme := strings.ToLower(s[:i]); scheme {
+		case "ssh":
+			t.Proto = "ssh"
+		case "tls", "https":
+			t.Proto = "tls"
+		default:
+			return t, fmt.Errorf("esquema %q não suportado em %q (use tls:// ou ssh://)", scheme, orig)
+		}
+		s = s[i+3:]
 	}
 	if i := strings.IndexByte(s, '/'); i >= 0 {
 		s = s[:i]
@@ -58,6 +61,7 @@ func ParseTarget(s string) (model.Target, error) {
 	if t.Host == "" || strings.ContainsAny(t.Host, " \t@") {
 		return t, fmt.Errorf("host inválido em %q", orig)
 	}
+	t.Host = strings.ToLower(t.Host) // nomes DNS não diferenciam maiúsculas
 	return t, nil
 }
 
@@ -67,8 +71,13 @@ func ReadTargets(r io.Reader) ([]model.Target, error) {
 	var out []model.Target
 	seen := map[model.Target]bool{}
 	sc := bufio.NewScanner(r)
-	for n := 1; sc.Scan(); n++ {
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	n := 1
+	for ; sc.Scan(); n++ {
 		line := sc.Text()
+		if n == 1 {
+			line = strings.TrimPrefix(line, "\ufeff") // BOM de editores Windows
+		}
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
 		}
@@ -84,5 +93,8 @@ func ReadTargets(r io.Reader) ([]model.Target, error) {
 			out = append(out, t)
 		}
 	}
-	return out, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("linha %d: %w", n, err)
+	}
+	return out, nil
 }

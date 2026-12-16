@@ -31,6 +31,7 @@ var kexBadges = map[assess.Status]badge{
 var authBadges = map[assess.Status]badge{
 	assess.StatusClassical:   {"warn", "Clássica"},
 	assess.StatusPQC:         {"good", "PQC"},
+	assess.StatusUnknown:     {"na", "Desconhecida"},
 	assess.StatusNotAssessed: {"na", "Não avaliado"},
 }
 
@@ -41,6 +42,7 @@ var catBadges = map[algo.Category]badge{
 	algo.Hybrid:    {"ok", "híbrido"},
 	algo.PQC:       {"good", "PQC"},
 	algo.Symmetric: {"na", "simétrico"},
+	algo.Unknown:   {"na", "desconhecido"},
 }
 
 type algoView struct {
@@ -102,9 +104,11 @@ func build(s model.ScanFile) view {
 			Kex: kexBadges[a.KexStatus], Auth: authBadges[a.AuthStatus], KexStatus: string(a.KexStatus)}
 		kexN[a.KexStatus]++
 		authN[a.AuthStatus]++
-		if r.Error == "" && (r.TLS != nil || r.SSH != nil) {
+		// "avaliado" segue os cartões do resumo: teve a troca de chaves classificada
+		if a.KexStatus != assess.StatusNotAssessed {
 			v.Assessed++
-		} else if sv.Error == "" {
+		}
+		if r.Error == "" && r.TLS == nil && r.SSH == nil {
 			sv.Error = "sem resultado"
 		}
 		for _, f := range a.Findings {
@@ -150,10 +154,10 @@ func build(s model.ScanFile) view {
 	for _, st := range []assess.Status{assess.StatusVulnerable, assess.StatusHybrid, assess.StatusPQC, assess.StatusNotAssessed} {
 		v.Kex = append(v.Kex, count{kexBadges[st], kexN[st], pct(kexN[st])})
 	}
-	for _, st := range []assess.Status{assess.StatusClassical, assess.StatusPQC, assess.StatusNotAssessed} {
+	for _, st := range []assess.Status{assess.StatusClassical, assess.StatusPQC, assess.StatusUnknown, assess.StatusNotAssessed} {
 		v.Auth = append(v.Auth, count{authBadges[st], authN[st], pct(authN[st])})
 	}
-	for _, sev := range []string{"high", "medium", "low"} {
+	for _, sev := range []string{"high", "medium", "low", "info"} {
 		v.Severity = append(v.Severity, count{badge{sev, sevLabels[sev]}, sevN[sev], 0})
 	}
 	return v

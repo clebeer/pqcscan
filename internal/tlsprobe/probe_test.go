@@ -168,3 +168,35 @@ func TestProbeCancelReturnsError(t *testing.T) {
 		t.Fatalf("cancelamento deveria devolver erro, veio %+v", res)
 	}
 }
+
+func TestProbeTargetBudgetReturnsPartial(t *testing.T) {
+	dial := serve(t, &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}, MinVersion: tls.VersionTLS13})
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res, err := Probe(ctx, limited(t, dial, 5), "teste.local", 250*time.Millisecond)
+	if err != nil {
+		t.Fatalf("estouro do tempo por alvo deve devolver o parcial: %v", err)
+	}
+	if !res.Incomplete || len(res.Versions) == 0 {
+		t.Fatalf("%+v", res)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("o tempo por alvo não limitou a sonda: %v", d)
+	}
+}
+
+func TestProbeCertsFromPQOnlyServer(t *testing.T) {
+	dial := serve(t, &tls.Config{Certificates: []tls.Certificate{selfSigned(t)}, MinVersion: tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.MLKEM1024, tls.SecP256r1MLKEM768}})
+	res, err := Probe(context.Background(), dial, "teste.local", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(res.Groups, "MLKEM1024") || !slices.Contains(res.Groups, "SecP256r1MLKEM768") || slices.Contains(res.Groups, "x25519") {
+		t.Errorf("grupos: %v", res.Groups)
+	}
+	if len(res.Certs) != 1 {
+		t.Errorf("a cadeia deve ser lida mesmo sem grupo clássico: %+v", res.Certs)
+	}
+}

@@ -174,15 +174,17 @@ func Generate(s model.ScanFile) ([]byte, error) {
 			continue
 		}
 		addr := r.Target.Addr()
-		svc := "service:" + addr
-		if seen[svc] {
-			continue
-		}
-		seen[svc] = true
 		proto := "tls"
 		if r.SSH != nil {
 			proto = "ssh"
 		}
+		// o protocolo entra no ref: a mesma porta pode ter sido varrida
+		// como tls:// e como ssh://
+		svc := "service:" + proto + ":" + addr
+		if seen[svc] {
+			continue
+		}
+		seen[svc] = true
 		b.Services = append(b.Services, service{BOMRef: svc, Name: addr, Endpoints: []string{proto + "://" + addr}})
 		g.dep(svc, "")
 

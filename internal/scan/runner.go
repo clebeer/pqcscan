@@ -17,8 +17,9 @@ import (
 const Version = "0.1.0"
 
 type Options struct {
-	Concurrency int
-	Timeout     time.Duration
+	Concurrency   int
+	Timeout       time.Duration // por conexão
+	TargetTimeout time.Duration // por alvo; zero = 24 × Timeout
 }
 
 // Run varre todos os alvos. Falhas individuais viram resultados com Error;
@@ -30,6 +31,9 @@ func Run(ctx context.Context, targets []model.Target, opt Options, progress func
 	if opt.Timeout <= 0 {
 		opt.Timeout = 5 * time.Second
 	}
+	if opt.TargetTimeout <= 0 {
+		opt.TargetTimeout = 24 * opt.Timeout
+	}
 	out := model.ScanFile{Tool: "pqcscan", Version: Version, Start: time.Now().UTC(), Results: make([]model.ServiceResult, len(targets))}
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -40,7 +44,7 @@ func Run(ctx context.Context, targets []model.Target, opt Options, progress func
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				r := scanOne(ctx, targets[i], opt.Timeout)
+				r := scanOne(ctx, targets[i], opt.Timeout, opt.TargetTimeout)
 				mu.Lock()
 				out.Results[i] = r
 				done++
@@ -60,7 +64,9 @@ func Run(ctx context.Context, targets []model.Target, opt Options, progress func
 	return out
 }
 
-func scanOne(ctx context.Context, t model.Target, timeout time.Duration) (res model.ServiceResult) {
+func scanOne(parent context.Context, t model.Target, timeout, budget time.Duration) (res model.ServiceResult) {
+	ctx, cancel := context.WithTimeout(parent, budget)
+	defer cancel()
 	res.Target = t
 	defer func() {
 		// uma sonda nunca pode derrubar a varredura inteira
@@ -69,7 +75,7 @@ func scanOne(ctx context.Context, t model.Target, timeout time.Duration) (res mo
 			res.Error = fmt.Sprintf("erro interno: %v", p)
 		}
 	}()
-	if err := ctx.Err(); err != nil {
+	if err := parent.Err(); err != nil {
 		res.Error = "varredura cancelada"
 		return
 	}
@@ -121,8 +127,11 @@ func scanOne(ctx context.Context, t model.Target, timeout time.Duration) (res mo
 		}
 	}
 	res.Error = firstErr.Error()
-	if ctx.Err() != nil {
+	switch {
+	case parent.Err() != nil:
 		res.Error = "varredura cancelada"
+	case ctx.Err() != nil:
+		res.Error = "tempo limite do alvo excedido"
 	}
 	return
 }

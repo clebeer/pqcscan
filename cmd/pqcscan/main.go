@@ -24,15 +24,27 @@ import (
 const usage = `pqcscan ` + scan.Version + ` — inventário criptográfico e exposição pós-quântica de servidores TLS/SSH
 
 Uso:
-  pqcscan scan   -T alvos.txt | -t host:porta ...  -o scan.json [--concurrency 50] [--timeout 5s]
+  pqcscan scan   -T alvos.txt | -t host:porta ...  -o scan.json
+                 [--concurrency 50] [--timeout 5s] [--target-timeout 2m]
   pqcscan cbom   -i scan.json -o cbom.cdx.json
   pqcscan report -i scan.json -o relatorio.html [--csv achados.csv]
 
 Alvos: host, host:porta, [ipv6]:porta; prefixos tls:// e ssh:// forçam o protocolo.
 Sem porta assume 443 (22 com ssh://). Use "-" como arquivo para stdin/stdout.
 
+Códigos de saída do scan: 0 = ao menos um alvo avaliado; 3 = nenhum alvo
+avaliado; 130 = interrompido (resultados parciais gravados); 1 = erro; 2 = uso.
+
 Varra apenas sistemas para os quais você tem autorização.
 `
+
+// exitError encerra com um código próprio depois de o trabalho ter sido feito.
+type exitError struct {
+	code int
+	msg  string
+}
+
+func (e exitError) Error() string { return e.msg }
 
 type usageError struct{ msg string }
 
@@ -46,7 +58,11 @@ func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 func main() {
 	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	var ue usageError
+	var ee exitError
 	switch {
+	case errors.As(err, &ee):
+		fmt.Fprintf(os.Stderr, "aviso: %v\n", err)
+		os.Exit(ee.code)
 	case err == nil:
 	case errors.Is(err, flag.ErrHelp):
 	case errors.As(err, &ue):
@@ -72,12 +88,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		out := fs.String("o", "scan.json", "arquivo de saída")
 		conc := fs.Int("concurrency", 50, "alvos varridos em paralelo")
 		timeout := fs.Duration("timeout", 5*time.Second, "tempo limite por conexão")
+		budget := fs.Duration("target-timeout", 2*time.Minute, "tempo limite total por alvo")
 		fs.Var(&targets, "t", "alvo (pode repetir)")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
-		if *conc < 1 || *timeout <= 0 {
-			return usageError{"--concurrency e --timeout devem ser positivos"}
+		if *conc < 1 || *timeout <= 0 || *budget <= 0 {
+			return usageError{"--concurrency, --timeout e --target-timeout devem ser positivos"}
 		}
 		var list []model.Target
 		seen := map[model.Target]bool{}
@@ -113,7 +130,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		res := scan.Run(ctx, list, scan.Options{Concurrency: *conc, Timeout: *timeout}, func(done, total int, r model.ServiceResult) {
+		// depois do primeiro Ctrl-C, devolve o sinal ao padrão: o segundo encerra na hora
+		context.AfterFunc(ctx, stop)
+		res := scan.Run(ctx, list, scan.Options{Concurrency: *conc, Timeout: *timeout, TargetTimeout: *budget}, func(done, total int, r model.ServiceResult) {
 			status := r.Proto
 			if r.Error != "" {
 				status = "erro: " + r.Error
@@ -130,7 +149,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return writeOut(*out, stdout, append(data, '\n'))
+		if err := writeOut(*out, stdout, append(data, '\n')); err != nil {
+			return err
+		}
+		switch {
+		case ctx.Err() != nil:
+			return exitError{130, "varredura interrompida; resultados parciais gravados"}
+		case counts[assess.StatusNotAssessed] == len(list):
+			return exitError{3, "nenhum alvo pôde ser avaliado"}
+		}
+		return nil
 
 	case "cbom":
 		in := fs.String("i", "scan.json", "arquivo de varredura")

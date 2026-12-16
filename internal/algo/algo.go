@@ -13,6 +13,7 @@ const (
 	Hybrid    Category = "hybrid"    // clássico + pós-quântico combinados
 	PQC       Category = "pqc"       // pós-quântico puro
 	Symmetric Category = "symmetric" // simétrico/hash: afetado só por Grover
+	Unknown   Category = "unknown"   // algoritmo não reconhecido pela ferramenta
 )
 
 type Algo struct {
@@ -55,6 +56,9 @@ var tlsGroups = []Algo{
 	group("brainpoolP256r1", 26, Classical, 0),
 	group("brainpoolP384r1", 27, Classical, 0),
 	group("brainpoolP512r1", 28, Classical, 0),
+	group("brainpoolP256r1tls13", 31, Classical, 0),
+	group("brainpoolP384r1tls13", 32, Classical, 0),
+	group("brainpoolP512r1tls13", 33, Classical, 0),
 	group("ffdhe2048", 256, Classical, 0),
 	group("ffdhe3072", 257, Classical, 0),
 	group("ffdhe4096", 258, Classical, 0),
@@ -219,7 +223,7 @@ func symmetric(name string) Algo {
 	switch {
 	case strings.Contains(u, "GCM"), strings.Contains(u, "CCM"), strings.Contains(u, "POLY1305"):
 		a.Primitive = "ae"
-	case strings.Contains(u, "RC4"), strings.Contains(u, "ARCFOUR"), strings.Contains(u, "CHACHA"), strings.Contains(u, "CTR"):
+	case strings.Contains(u, "RC4"), strings.Contains(u, "ARCFOUR"), strings.Contains(u, "CHACHA"):
 		a.Primitive = "stream-cipher"
 	}
 	switch {
@@ -269,14 +273,29 @@ func containsAny(s string, subs []string) bool {
 	return false
 }
 
-func pqLevel(l string) int {
+// pqLevel estima o nível de segurança quântica NIST a partir do conjunto de
+// parâmetros presente no nome do algoritmo.
+func pqLevel(name string) int {
+	l := strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(name))
 	switch {
-	case containsAny(l, []string{"1024", "mldsa87", "ml-dsa-87", "-l5", "1344", "falcon1024", "dilithium5"}):
-		return 5
-	case containsAny(l, []string{"768", "761", "mldsa65", "ml-dsa-65", "-l3", "976", "dilithium3"}):
+	case containsAny(l, []string{"mldsa44", "dilithium2"}):
+		return 2
+	case containsAny(l, []string{"mldsa65", "dilithium3"}):
 		return 3
-	case containsAny(l, []string{"512", "mldsa44", "ml-dsa-44", "-l1", "640", "dilithium2"}):
-		return 1 // ML-DSA-44 é nível 2; aproximamos por baixo
+	case containsAny(l, []string{"mldsa87", "dilithium5"}):
+		return 5
+	case containsAny(l, []string{"slhdsa", "sphincs"}):
+		switch {
+		case strings.Contains(l, "256"):
+			return 5
+		case strings.Contains(l, "192"):
+			return 3
+		}
+		return 1
+	case containsAny(l, []string{"1024", "1344", "l5", "6688128", "6960119", "8192128"}):
+		return 5
+	case containsAny(l, []string{"768", "761", "976", "l3", "460896"}):
+		return 3
 	}
 	return 1
 }
@@ -305,10 +324,7 @@ func LookupSSH(kind, name string) Algo {
 		} else if cat == PQC {
 			a.Primitive = "kem"
 		}
-		switch {
-		case strings.HasSuffix(l, "-sha1"):
-			a.Weak = "troca de chaves com SHA-1"
-		case l == "diffie-hellman-group-exchange-sha1":
+		if strings.Contains(l, "sha1") {
 			a.Weak = "troca de chaves com SHA-1"
 		}
 		if l == "diffie-hellman-group1-sha1" {
@@ -363,6 +379,11 @@ func LookupSig(name string) Algo {
 	cat, lvl := classifyAsym(name, pqSig)
 	a := Algo{Name: name, Kind: "signature", Primitive: "signature", Category: cat, NISTLevel: lvl}
 	u := strings.ToUpper(name)
+	if name == "" || strings.HasPrefix(name, "OID ") || strings.Trim(name, "0123456789") == "" {
+		// não reconhecido: não afirmamos que seja clássico nem pós-quântico
+		a.Category, a.Primitive = Unknown, "unknown"
+		return a
+	}
 	switch {
 	case strings.Contains(u, "MD5"), strings.Contains(u, "MD2"):
 		a.Weak = "assinatura com MD5/MD2"

@@ -7,7 +7,7 @@ inventário criptográfico (CBOM, CycloneDX 1.6) e um relatório de exposição.
 
 ## Instalação
 
-Requer Go 1.24 ou mais recente.
+Requer Go 1.27 ou mais recente.
 
 ```bash
 go build -o pqcscan ./cmd/pqcscan
@@ -32,8 +32,13 @@ ssh://bastion.exemplo.com.br   # porta 22, SSH
 
 Sem prefixo, o protocolo é detectado: portas 22 e 2222 tentam SSH primeiro, as
 demais tentam TLS primeiro. `tls://` e `ssh://` forçam um protocolo. Alvos
-avulsos podem ser passados com `-t` (repetível). `--concurrency` (padrão 50) e
-`--timeout` (padrão 5s, por conexão) controlam o ritmo.
+avulsos podem ser passados com `-t` (repetível). `--concurrency` (padrão 50),
+`--timeout` (padrão 5s, por conexão) e `--target-timeout` (padrão 2m, total por
+alvo) controlam o ritmo.
+
+Códigos de saída do `scan`: `0` ao menos um alvo avaliado; `3` nenhum alvo
+avaliado; `130` interrompido com Ctrl-C (os resultados parciais são gravados);
+`1` erro; `2` uso incorreto.
 
 ## O que é coletado
 
@@ -56,8 +61,13 @@ por cipher suite testados) e uma por alvo SSH.
 | PQC | Aceita troca puramente pós-quântica |
 | Não avaliado | Alvo inacessível ou protocolo não reconhecido |
 
-A autenticação (certificado ou chave de host) é classificada à parte como
-clássica ou PQC. O relatório também aponta TLS 1.0/1.1, ausência de TLS 1.3,
+Quando parte das sondas fica sem resposta (timeout, limitação de taxa ou estouro
+do tempo por alvo), o serviço recebe o achado `SCAN-INCOMPLETE` e não é dado
+como vulnerável só pela ausência de um algoritmo.
+
+A autenticação é classificada à parte como clássica, PQC ou desconhecida. No
+TLS vale a cadeia enviada: a chave do certificado folha e as assinaturas de
+cada certificado (uma folha ML-DSA assinada por AC RSA conta como clássica). O relatório também aponta TLS 1.0/1.1, ausência de TLS 1.3,
 algoritmos fracos, RSA abaixo de 2048 bits e certificados expirados.
 
 ## Limitações
@@ -66,6 +76,11 @@ algoritmos fracos, RSA abaixo de 2048 bits e certificados expirados.
   avalia implementação, clientes ou dados em repouso.
 - Grupos e algoritmos fora das tabelas em `internal/algo` não são detectados.
 - Em TLS 1.2 ou anterior, grupos DHE (`ffdhe*`) não são identificáveis.
+- Um servidor que recusa fechando a conexão sem alerta é lido como "não
+  suporta"; só timeouts e falhas de conexão marcam a varredura como incompleta.
+- A cadeia de certificados não é lida de servidores TLS 1.3 que só aceitem
+  grupos que a biblioteca do Go não negocia (ML-KEM-512/768 puros); nesse caso
+  sai o achado `CERT-NOT-COLLECTED`.
 - Não cobre STARTTLS, QUIC nem IPsec.
 
 ## Desenvolvimento

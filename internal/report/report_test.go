@@ -95,3 +95,19 @@ func TestCSV(t *testing.T) {
 	}
 	t.Error("achado PQC-KEX-NONE ausente")
 }
+
+func TestSummaryCoherence(t *testing.T) {
+	s := model.ScanFile{Results: []model.ServiceResult{
+		{Target: model.Target{Host: "velho", Port: 22}, Proto: "ssh", SSH: &model.SSHResult{Banner: "SSH-1.5-x"}},
+		{Target: model.Target{Host: "novo", Port: 443}, Proto: "tls", TLS: &model.TLSResult{Versions: []string{"TLS1.3"}, Groups: []string{"X25519MLKEM768"},
+			Certs: []model.CertInfo{{Subject: "CN=novo", Issuer: "CN=AC", KeyAlg: "OID 1.3.9999.3.6", SigAlg: "OID 1.3.9999.3.6"}}}},
+	}}
+	v := build(s)
+	if v.Assessed != 1 {
+		t.Errorf("SSH-1 sem KEXINIT não conta como avaliado: %d", v.Assessed)
+	}
+	var buf bytes.Buffer
+	if err := HTML(&buf, s); err != nil || !strings.Contains(buf.String(), "Desconhecida") {
+		t.Errorf("autenticação desconhecida deveria aparecer: %v", err)
+	}
+}
