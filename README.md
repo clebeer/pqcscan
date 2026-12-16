@@ -96,3 +96,7 @@ O teste do CBOM valida a saída contra o schema oficial do CycloneDX 1.6
 
 A técnica de sondagem e parte das tabelas de algoritmos tomam como referência o
 [pqcscan da Anvil Secure](https://github.com/anvilsecure/pqcutils) (BSD-2-Clause).
+
+## Licença
+
+[BSD-2-Clause](LICENSE).
