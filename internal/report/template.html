@@ -56,7 +56,7 @@ footer{margin-top:40px;color:var(--muted);font-size:13.5px}
 <body>
 <main>
 <h1>Relatório de exposição pós-quântica</h1>
-<p class="sub">{{.Total}} serviço(s) varrido(s), {{.Assessed}} avaliado(s) · {{.Start}} a {{.End}} · pqcscan {{.Version}}</p>
+<p class="sub">{{.Total}} serviço(s) varrido(s), {{.Assessed}} avaliado(s){{if .Zones}} · {{len .Zones}} zona(s) Cloudflare{{end}} · {{.Start}} a {{.End}} · pqcscan {{.Version}}</p>
 
 <h2>Resumo executivo</h2>
 <h3>Troca de chaves — risco de "colher agora, decifrar depois"</h3>
@@ -71,6 +71,38 @@ footer{margin-top:40px;color:var(--muted);font-size:13.5px}
 <div class="cards">
 {{range .Severity}}<div class="card"><div class="n">{{.N}}</div><div class="l"><span class="b {{.Class}}">{{.Label}}</span></div></div>
 {{end}}</div>
+
+{{if .Zones}}<h2>Zonas Cloudflare</h2>
+<p class="small">Configuração lida pela API da Cloudflare: é o estado configurado, não o observado na rede. Os cartões do resumo acima contam só os serviços varridos pela rede.</p>
+<div class="head"><span>Zona</span><span>Plano</span><span>Troca de chaves</span><span>Autenticação</span><span>Achados</span></div>
+{{range .Zones}}
+<details class="svc" data-status="{{.KexStatus}}">
+<summary>
+<span class="addr">{{.Name}}{{if .Account}} <span class="ip">{{.Account}}</span>{{end}}</span>
+<span>{{if .Plan}}{{.Plan}}{{else}}—{{end}}</span>
+<span><span class="b {{.Kex.Class}}">{{.Kex.Label}}</span></span>
+<span><span class="b {{.Auth.Class}}">{{.Auth.Label}}</span></span>
+<span class="small">{{len .Findings}} achado(s)</span>
+</summary>
+<div class="body">
+{{if .Findings}}<h3>Achados</h3>
+{{range .Findings}}<div class="find"><p><span class="b {{.Severity}}">{{.SevLabel}}</span> <strong>{{.Title}}</strong> <span class="small">{{.ID}}</span></p><p>{{.Detail}}</p><p><strong>Recomendação:</strong> {{.Recommendation}}</p></div>
+{{end}}{{end}}
+<h3>Configuração</h3>
+<table><tr><th>Item</th><th>Valor</th></tr>
+{{range .Config}}<tr><td>{{.Key}}</td><td>{{.Value}}</td></tr>
+{{end}}</table>
+{{if .Certs}}<h3>Certificados de borda</h3>
+<table><tr><th>Hosts</th><th>Tipo</th><th>AC</th><th>Assinatura</th><th>Estado</th><th>Validade</th></tr>
+{{range .Certs}}<tr><td>{{range $i, $h := .Hosts}}{{if $i}}, {{end}}{{$h}}{{end}}</td><td>{{.Type}}</td><td>{{.Authority}}</td><td>{{if .Signature}}{{.Signature}}{{else}}—{{end}}</td><td>{{.Status}}</td><td>{{if .ExpiresOn.IsZero}}—{{else}}{{.ExpiresOn.Format "2006-01-02"}}{{end}}</td></tr>
+{{end}}</table>{{end}}
+{{if .Direct}}<h3>Registros fora do proxy</h3>
+<table><tr><th>Nome</th><th>Tipo</th><th>Destino</th></tr>
+{{range .Direct}}<tr><td>{{.Name}}</td><td>{{.Type}}</td><td>{{.Content}}</td></tr>
+{{end}}</table>{{end}}
+</div>
+</details>
+{{end}}{{end}}
 
 <h2>Serviços</h2>
 <div class="tools">
@@ -109,7 +141,7 @@ footer{margin-top:40px;color:var(--muted);font-size:13.5px}
 {{end}}</table>{{end}}
 </div>
 </details>
-{{else}}<p>Nenhum serviço no arquivo de varredura.</p>
+{{else}}<p>{{if $.Zones}}Nenhum serviço foi varrido pela rede. Para sondar os hostnames das zonas, use <code>pqcscan cloudflare --probe</code>.{{else}}Nenhum serviço no arquivo de varredura.{{end}}</p>
 {{end}}
 <p id="none" hidden>Nenhum serviço corresponde ao filtro.</p>
 
@@ -118,6 +150,7 @@ footer{margin-top:40px;color:var(--muted);font-size:13.5px}
 <p>Cada serviço recebeu apenas inícios de handshake: nenhum dado de aplicação foi enviado e nenhuma autenticação foi tentada. Um algoritmo só é listado quando o servidor o selecionou (TLS) ou o anunciou (SSH).</p>
 <p><strong>Vulnerável</strong>: nenhuma troca de chaves híbrida ou pós-quântica aceita; o tráfego pode ser gravado hoje e decifrado quando houver um computador quântico capaz. <strong>Híbrido</strong>: aceita troca que combina um algoritmo clássico com ML-KEM ou equivalente. <strong>PQC</strong>: aceita troca puramente pós-quântica.</p>
 <p>O relatório reflete o que o servidor expõe na rede, do ponto de onde a varredura foi feita. Não avalia a qualidade da implementação, a configuração de clientes, nem criptografia de dados em repouso. Grupos e algoritmos fora das tabelas da ferramenta não são detectados.</p>
+{{if .Zones}}<p>As zonas Cloudflare foram avaliadas pela configuração que a API devolveu, sem tocar nos servidores. Numa zona, <strong>Híbrido</strong> significa que o TLS 1.3 está ligado e a borda oferece X25519MLKEM768; a conexão só é de fato híbrida quando o cliente também suporta. A autenticação reflete a assinatura dos certificados de borda ativos. Registros fora do proxy e servidores de origem não são cobertos por essa avaliação.</p>{{end}}
 </footer>
 </main>
 <script>

@@ -71,6 +71,62 @@ type serviceView struct {
 	Findings                       []findingView
 }
 
+type kv struct{ Key, Value string }
+
+type zoneView struct {
+	Name, Plan, Account string
+	Kex, Auth           badge
+	KexStatus           string
+	Findings            []findingView
+	Config              []kv
+	Certs               []model.CFEdgeCert
+	Direct              []model.CFRecord
+}
+
+func zoneConfig(z model.CFZone) []kv {
+	get := func(id string) string {
+		if v, ok := z.Settings[id]; ok {
+			if v == "" {
+				return "nenhuma"
+			}
+			return v
+		}
+		return "não lido"
+	}
+	out := []kv{{"Modo SSL/TLS com a origem", get("ssl")}, {"Versão mínima de TLS", get("min_tls_version")},
+		{"TLS 1.3", get("tls_1_3")}, {"Always Use HTTPS", get("always_use_https")}}
+	switch z.Settings["hsts"] {
+	case "on":
+		v := "ativo"
+		if z.HSTS != nil {
+			v += ", max-age " + strconv.Itoa(z.HSTS.MaxAge) + " s"
+		}
+		out = append(out, kv{"HSTS", v})
+	case "off":
+		out = append(out, kv{"HSTS", "desativado"})
+	default:
+		out = append(out, kv{"HSTS", "não lido"})
+	}
+	out = append(out, kv{"Exigências de troca de chaves com a origem", get("origin_tls_compliance_modes")},
+		kv{"Troca de chaves automática com a origem", get("auto_origin_tls_kex")})
+	switch z.Settings["ciphers"] {
+	case "default":
+		out = append(out, kv{"Cifras", "padrão da Cloudflare"})
+	case "custom":
+		out = append(out, kv{"Cifras", strings.Join(z.Ciphers, ", ")})
+	default:
+		out = append(out, kv{"Cifras", "não lido"})
+	}
+	if d := z.DNSSEC; d == nil {
+		out = append(out, kv{"DNSSEC", "não lido"})
+	} else if d.Status == "active" {
+		out = append(out, kv{"DNSSEC", "ativo, " + assess.DNSSECAlgo(d.Algorithm)})
+	} else {
+		out = append(out, kv{"DNSSEC", d.Status})
+	}
+	return out
+}
+
 type count struct {
 	badge
 	N   int
@@ -83,6 +139,7 @@ type view struct {
 	Total, Assessed     int
 	Kex, Auth, Severity []count
 	Services            []serviceView
+	Zones               []zoneView
 }
 
 func views(names []string, f func(string) algo.Algo) []algoView {
@@ -145,6 +202,23 @@ func build(s model.ScanFile) view {
 		}
 		v.Services = append(v.Services, sv)
 	}
+	if s.Cloudflare != nil {
+		for _, z := range s.Cloudflare.Zones {
+			a := assess.Zone(z)
+			zv := zoneView{Name: z.Name, Plan: z.Plan, Account: z.Account, Kex: kexBadges[a.KexStatus], Auth: authBadges[a.AuthStatus],
+				KexStatus: string(a.KexStatus), Config: zoneConfig(z), Certs: z.Certs}
+			for _, f := range a.Findings {
+				sevN[f.Severity]++
+				zv.Findings = append(zv.Findings, findingView{f, sevLabels[f.Severity]})
+			}
+			for _, r := range z.Records {
+				if !r.Proxied {
+					zv.Direct = append(zv.Direct, r)
+				}
+			}
+			v.Zones = append(v.Zones, zv)
+		}
+	}
 	pct := func(n int) int {
 		if v.Total == 0 {
 			return 0
@@ -191,6 +265,18 @@ func CSV(w io.Writer, s model.ScanFile) error {
 		}
 		for _, f := range a.Findings {
 			rows = append(rows, append(append([]string(nil), base...), f.Severity, f.ID, f.Title, f.Detail, f.Recommendation))
+		}
+	}
+	if s.Cloudflare != nil {
+		for _, z := range s.Cloudflare.Zones {
+			a := assess.Zone(z)
+			base := []string{z.Name, "", "", "cloudflare", string(a.KexStatus), string(a.AuthStatus)}
+			if len(a.Findings) == 0 {
+				rows = append(rows, append(base, "", "", "", "", ""))
+			}
+			for _, f := range a.Findings {
+				rows = append(rows, append(append([]string(nil), base...), f.Severity, f.ID, f.Title, f.Detail, f.Recommendation))
+			}
 		}
 	}
 	for _, row := range rows {

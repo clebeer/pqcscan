@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,5 +219,75 @@ func TestSamePortBothProtocols(t *testing.T) {
 	b := parse(t, doc)
 	if len(b.Services) != 2 || b.Services[0].BOMRef == b.Services[1].BOMRef {
 		t.Fatalf("os dois protocolos na mesma porta devem virar dois serviços: %+v", b.Services)
+	}
+}
+
+func cfScan() model.ScanFile {
+	return model.ScanFile{Cloudflare: &model.CloudflareResult{Zones: []model.CFZone{
+		{ID: "z1", Name: "zona.example", Status: "active",
+			Settings: map[string]string{"ssl": "strict", "min_tls_version": "1.2", "tls_1_3": "on"},
+			Ciphers:  []string{"ECDHE-ECDSA-AES128-GCM-SHA256"},
+			Certs: []model.CFEdgeCert{
+				{Hosts: []string{"zona.example", "*.zona.example"}, Type: "universal", Authority: "lets_encrypt", Status: "active", Signature: "ECDSAWithSHA256", Issuer: "LetsEncrypt"},
+				{Hosts: []string{"x.zona.example"}, Type: "advanced", Status: "pending_validation"}},
+			DNSSEC: &model.CFDNSSEC{Status: "active", Algorithm: "13"}},
+		{ID: "z2", Name: "naolida.example", Errors: []string{"settings: HTTP 403"}},
+	}}}
+}
+
+func TestCloudflareZones(t *testing.T) {
+	doc, err := Generate(cfScan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate(t, doc)
+	b := parse(t, doc)
+	if len(b.Services) != 1 || b.Services[0].BOMRef != "service:cloudflare:zona.example" {
+		t.Fatalf("só a zona lida vira serviço: %+v", b.Services)
+	}
+	refs := map[string]bool{}
+	for _, c := range b.Components {
+		refs[c.BOMRef] = true
+	}
+	for _, want := range []string{"crypto:protocol:cloudflare:zona.example:tls:1.2", "crypto:protocol:cloudflare:zona.example:tls:1.3",
+		"crypto:algorithm:kex:X25519MLKEM768", "crypto:algorithm:signature:ECDSA-SHA256", "crypto:algorithm:dnssec:ECDSAP256SHA256",
+		"crypto:certificate:cloudflare:zona.example:zona.example, *.zona.example:ECDSAWithSHA256"} {
+		if !refs[want] {
+			t.Errorf("faltou o componente %s", want)
+		}
+	}
+	if refs["crypto:protocol:cloudflare:zona.example:tls:1.1"] {
+		t.Error("TLS 1.1 está abaixo da versão mínima")
+	}
+	for r := range refs {
+		if strings.Contains(r, "x.zona.example") {
+			t.Errorf("certificado pendente não entra no inventário: %s", r)
+		}
+	}
+}
+
+func TestCloudflareUnknownSigAndHomonyms(t *testing.T) {
+	s := cfScan()
+	z := s.Cloudflare.Zones[0]
+	z.Certs = []model.CFEdgeCert{{Hosts: []string{"zona.example"}, Type: "custom", Status: "active", Signature: "SM2WithSM3"}}
+	other := z
+	other.ID = "z9"
+	other.Settings = map[string]string{"ssl": "strict", "min_tls_version": "1.0", "tls_1_3": "off"}
+	s.Cloudflare.Zones = []model.CFZone{z, other}
+	doc, err := Generate(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate(t, doc)
+	b := parse(t, doc)
+	if len(b.Services) != 2 || b.Services[0].BOMRef == b.Services[1].BOMRef {
+		t.Fatalf("zonas homônimas de contas diferentes são serviços distintos: %+v", b.Services)
+	}
+	if !strings.Contains(string(doc), `"crypto:protocol:cloudflare:zona.example#z9:tls:1.0"`) || strings.Contains(string(doc), `"crypto:protocol:cloudflare:zona.example:tls:1.0"`) {
+		t.Error("os protocolos das zonas homônimas não podem se misturar")
+	}
+	i := strings.Index(string(doc), `"bom-ref": "crypto:algorithm:signature:SM2-SM3"`)
+	if i < 0 || !strings.Contains(string(doc)[i:i+400], `"value": "unknown"`) {
+		t.Error("assinatura não reconhecida deve sair como unknown, não classical")
 	}
 }

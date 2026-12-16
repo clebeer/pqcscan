@@ -111,3 +111,48 @@ func TestSummaryCoherence(t *testing.T) {
 		t.Errorf("autenticação desconhecida deveria aparecer: %v", err)
 	}
 }
+
+func TestCloudflareZonesInReport(t *testing.T) {
+	s := model.ScanFile{Cloudflare: &model.CloudflareResult{Zones: []model.CFZone{{Name: "zona<x>.example", Plan: "Pro", Status: "active",
+		Settings: map[string]string{"ssl": "flexible", "min_tls_version": "1.0", "tls_1_3": "off", "always_use_https": "off", "hsts": "off"},
+		Certs:    []model.CFEdgeCert{{Hosts: []string{"zona.example"}, Type: "universal", Status: "active", Signature: "ECDSAWithSHA256"}},
+		Records:  []model.CFRecord{{Name: "direto.zona.example", Type: "A", Content: "192.0.2.7"}, {Name: "www.zona.example", Type: "A", Content: "192.0.2.8", Proxied: true}}}}}}
+	var buf bytes.Buffer
+	if err := HTML(&buf, s); err != nil {
+		t.Fatal(err)
+	}
+	html := buf.String()
+	for _, want := range []string{"Zonas Cloudflare", "zona&lt;x&gt;.example", "CF-TLS13-OFF", "CF-SSL-MODE", "Registros fora do proxy", "direto.zona.example", "192.0.2.7", "ECDSAWithSHA256", "1 zona(s) Cloudflare", "--probe"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("relatório sem %q", want)
+		}
+	}
+	if strings.Contains(html, "192.0.2.8") || strings.Contains(html, "zona<x>") {
+		t.Error("registro com proxy não entra na tabela de fora do proxy; nomes devem ser escapados")
+	}
+	buf.Reset()
+	if err := CSV(&buf, s); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := csv.NewReader(&buf).ReadAll()
+	found := false
+	for _, r := range rows[1:] {
+		if r[0] == "zona<x>.example" && r[3] == "cloudflare" && r[4] == "vulnerable" && r[7] == "CF-TLS13-OFF" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("CSV sem a linha da zona: %v", rows)
+	}
+}
+
+func TestZoneConfigNotRead(t *testing.T) {
+	// só um endpoint de origem respondeu: o resto é "não lido", não "desativado"
+	cfg := map[string]string{}
+	for _, kv := range zoneConfig(model.CFZone{Name: "z.example", Settings: map[string]string{"origin_tls_compliance_modes": ""}}) {
+		cfg[kv.Key] = kv.Value
+	}
+	if cfg["HSTS"] != "não lido" || cfg["Cifras"] != "não lido" || cfg["TLS 1.3"] != "não lido" || cfg["Exigências de troca de chaves com a origem"] != "nenhuma" {
+		t.Errorf("%v", cfg)
+	}
+}

@@ -23,6 +23,8 @@ type ScanFile struct {
 	Start   time.Time       `json:"start"`
 	End     time.Time       `json:"end"`
 	Results []ServiceResult `json:"results"`
+	// Cloudflare traz a configuração lida pela API (subcomando cloudflare).
+	Cloudflare *CloudflareResult `json:"cloudflare,omitempty"`
 }
 
 type ServiceResult struct {
@@ -62,4 +64,59 @@ type SSHResult struct {
 	HostKeys []string `json:"host_keys"`
 	Ciphers  []string `json:"ciphers"`
 	MACs     []string `json:"macs"`
+}
+
+// CloudflareResult é a configuração criptográfica das zonas de uma conta,
+// como a API a devolve: estado configurado, não observado na rede.
+type CloudflareResult struct {
+	Zones []CFZone `json:"zones"`
+}
+
+type CFZone struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Account string `json:"account,omitempty"`
+	Plan    string `json:"plan,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Paused  bool   `json:"paused,omitempty"`
+	// Settings guarda só as configurações de criptografia, pelo id da API
+	// (ssl, min_tls_version, tls_1_3...). Ausente = não foi lida.
+	Settings map[string]string `json:"settings,omitempty"`
+	Ciphers  []string          `json:"ciphers,omitempty"` // vazio = padrão da Cloudflare
+	HSTS     *CFHSTS           `json:"hsts,omitempty"`
+	Certs    []CFEdgeCert      `json:"certs,omitempty"`
+	DNSSEC   *CFDNSSEC         `json:"dnssec,omitempty"`
+	Records  []CFRecord        `json:"records,omitempty"` // só A, AAAA e CNAME
+	// Errors lista os endpoints que não puderam ser lidos.
+	Errors []string `json:"errors,omitempty"`
+}
+
+type CFHSTS struct {
+	Enabled           bool `json:"enabled"`
+	MaxAge            int  `json:"max_age"`
+	IncludeSubdomains bool `json:"include_subdomains"`
+	Preload           bool `json:"preload"`
+}
+
+type CFEdgeCert struct {
+	Hosts     []string  `json:"hosts"`
+	Type      string    `json:"type"`      // universal, advanced, custom...
+	Authority string    `json:"authority"` // AC do pacote
+	Status    string    `json:"status"`
+	Signature string    `json:"signature,omitempty"` // p. ex. ECDSAWithSHA256
+	Issuer    string    `json:"issuer,omitempty"`
+	ExpiresOn time.Time `json:"expires_on,omitzero"`
+}
+
+type CFDNSSEC struct {
+	Status          string `json:"status"`
+	Algorithm       string `json:"algorithm,omitempty"` // número IANA, p. ex. "13"
+	DigestAlgorithm string `json:"digest_algorithm,omitempty"`
+}
+
+type CFRecord struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Content string `json:"content"`
+	Proxied bool   `json:"proxied"`
 }

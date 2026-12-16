@@ -40,6 +40,41 @@ Códigos de saída do `scan`: `0` ao menos um alvo avaliado; `3` nenhum alvo
 avaliado; `130` interrompido com Ctrl-C (os resultados parciais são gravados);
 `1` erro; `2` uso incorreto.
 
+## Contas Cloudflare
+
+O comando `cloudflare` lê pela API a configuração criptográfica das zonas de
+uma conta e gera o mesmo `scan.json`, que alimenta `cbom` e `report`:
+
+```
+export CLOUDFLARE_API_TOKEN=...
+pqcscan cloudflare -o scan.json
+pqcscan cbom   -i scan.json -o cbom.cdx.json
+pqcscan report -i scan.json -o relatorio.html
+```
+
+- **Somente leitura.** A ferramenta só envia `GET` para
+  `https://api.cloudflare.com/client/v4` e não segue redirecionamentos.
+- **Token.** Vem só da variável de ambiente `CLOUDFLARE_API_TOKEN`; não é
+  aceito por opção de linha de comando e não é gravado em nenhuma saída. Crie
+  um token com as permissões de zona `Zone: Read`, `Zone Settings: Read`,
+  `SSL and Certificates: Read` e `DNS: Read`, e nada além disso.
+- **`--zone exemplo.com`** (repetível) restringe a leitura; sem ela, entram
+  todas as zonas que o token enxerga.
+- **`--probe`** também sonda por TLS, na porta 443, os hostnames `A`, `AAAA` e
+  `CNAME` das zonas. Fica desligado por padrão porque registros fora do proxy
+  podem apontar para serviços de terceiros: use só com autorização.
+
+Por zona são verificados: TLS 1.3 (sem ele não há troca de chaves híbrida na
+borda), versão mínima de TLS, modo SSL/TLS com a origem, exigência de troca
+híbrida com a origem, lista de cifras, HSTS, redirecionamento para HTTPS,
+certificados de borda (assinatura e validade), DNSSEC e registros fora do
+proxy. Os achados têm prefixo `CF-`.
+
+A avaliação de uma zona é o estado **configurado**, como a API devolve, e não
+o observado na rede. Um endpoint que o token não pode ler não derruba a zona:
+vira o achado `CF-NOT-READ` e os itens correspondentes ficam sem avaliação.
+Não entram WAF, regras de firewall, membros da conta, Zero Trust nem Workers.
+
 ## O que é coletado
 
 - **TLS:** versões aceitas (1.0 a 1.3), cipher suites por versão, grupos de

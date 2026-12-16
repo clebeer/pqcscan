@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"pqcscan/internal/algo"
+	"pqcscan/internal/assess"
 	"pqcscan/internal/model"
 )
 
@@ -159,6 +160,94 @@ func (g *gen) certificate(c model.CertInfo) string {
 	return ref
 }
 
+// zone inventaria uma zona Cloudflare a partir da configuração lida pela
+// API. Zonas cuja configuração não pôde ser lida ficam de fora.
+func (g *gen) zone(z model.CFZone) *service {
+	if z.Settings == nil && len(z.Certs) == 0 && z.DNSSEC == nil {
+		return nil
+	}
+	// o mesmo nome pode existir em duas contas: a segunda leva o id da zona
+	key := z.Name
+	if _, taken := g.deps["service:cloudflare:"+key]; taken {
+		key = z.Name + "#" + z.ID
+	}
+	svc := "service:cloudflare:" + key
+	g.dep(svc, "")
+	src := property{"pqcscan:source", "cloudflare-api"}
+
+	var certs []string
+	for _, c := range z.Certs {
+		if c.Status != "active" || c.Signature == "" {
+			continue
+		}
+		hosts := strings.Join(c.Hosts, ", ")
+		ref := "crypto:certificate:cloudflare:" + key + ":" + hosts + ":" + c.Signature
+		// a API devolve "ECDSAWithSHA256"; as tabelas usam "ECDSA-SHA256"
+		sa := algo.LookupSig(strings.ReplaceAll(c.Signature, "With", "-"))
+		if assess.SigCategory(c.Signature) == assess.StatusUnknown {
+			sa.Category = algo.Unknown // mesma classificação do relatório
+		}
+		sig := g.algorithm(sa)
+		cp := &certProps{SubjectName: hosts, IssuerName: orDefault(c.Issuer, c.Authority), SignatureAlgorithmRef: sig, CertificateFormat: "X.509"}
+		if !c.ExpiresOn.IsZero() {
+			cp.NotValidAfter = c.ExpiresOn.UTC().Format("2006-01-02T15:04:05Z")
+		}
+		g.comps[ref] = component{Type: "cryptographic-asset", BOMRef: ref, Name: orDefault(hosts, z.Name),
+			CryptoProperties: cryptoProps{AssetType: "certificate", CertificateProperties: cp},
+			Properties:       []property{src, {"pqcscan:certificateType", c.Type}}}
+		g.dep(ref, sig)
+		certs = append(certs, ref)
+	}
+
+	// versões habilitadas: da mínima até 1.2, mais 1.3 se ligado
+	var versions []string
+	if min, ok := z.Settings["min_tls_version"]; ok {
+		for _, v := range []string{"1.0", "1.1", "1.2"} {
+			if v >= min {
+				versions = append(versions, v)
+			}
+		}
+	}
+	if v := z.Settings["tls_1_3"]; v == "on" || v == "zrt" {
+		versions = append(versions, "1.3")
+	}
+	if z.Settings["ssl"] == "off" {
+		versions = nil
+	}
+	for _, v := range versions {
+		ref := "crypto:protocol:cloudflare:" + key + ":tls:" + v
+		pp := &protoProps{Type: "tls", Version: v}
+		g.dep(svc, ref)
+		g.dep(ref, "")
+		for _, x := range certs {
+			g.dep(ref, x)
+		}
+		if v == "1.3" {
+			// grupos que a borda oferece em TLS 1.3, segundo a documentação
+			for _, name := range []string{"X25519MLKEM768", "x25519"} {
+				if a, ok := algo.LookupTLSGroup(name); ok {
+					g.dep(ref, g.algorithm(a))
+				}
+			}
+		} else {
+			for _, name := range z.Ciphers {
+				pp.CipherSuites = append(pp.CipherSuites, cipherSuite{Name: name})
+			}
+		}
+		g.comps[ref] = component{Type: "cryptographic-asset", BOMRef: ref, Name: "TLS " + v + " na borda de " + z.Name,
+			CryptoProperties: cryptoProps{AssetType: "protocol", ProtocolProperties: pp}, Properties: []property{src}}
+	}
+	if len(versions) == 0 {
+		for _, x := range certs {
+			g.dep(svc, x)
+		}
+	}
+	if d := z.DNSSEC; d != nil && d.Status == "active" {
+		g.dep(svc, g.algorithm(algo.Algo{Name: assess.DNSSECAlgo(d.Algorithm), Kind: "dnssec", Primitive: "signature", Category: algo.Classical}))
+	}
+	return &service{BOMRef: svc, Name: key + " (Cloudflare)", Endpoints: []string{"https://" + z.Name}}
+}
+
 // Generate produz o CBOM (JSON indentado). Alvos com erro ficam de fora.
 func Generate(s model.ScanFile) ([]byte, error) {
 	g := &gen{comps: map[string]component{}, deps: map[string]map[string]bool{}}
@@ -246,6 +335,15 @@ func Generate(s model.ScanFile) ([]byte, error) {
 				c.Properties = []property{{"pqcscan:banner", sh.Banner}}
 			}
 			g.comps[ref] = c
+		}
+	}
+
+	if s.Cloudflare != nil {
+		for _, z := range s.Cloudflare.Zones {
+			if svc := g.zone(z); svc != nil && !seen[svc.BOMRef] {
+				seen[svc.BOMRef] = true
+				b.Services = append(b.Services, *svc)
+			}
 		}
 	}
 
