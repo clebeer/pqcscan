@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relatório de exposição pós-quântica</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1b1f24;--muted:#5c6670;--line:#dfe3e8;
+--bad:#b42318;--bad-bg:#fdecea;--warn:#93500a;--warn-bg:#fdf1dc;--ok:#175e7a;--ok-bg:#e1f1f8;
+--good:#1a6b3c;--good-bg:#e2f4e8;--na:#4d5761;--na-bg:#eceef1}
+@media (prefers-color-scheme:dark){:root{--bg:#14171a;--card:#1d2125;--text:#e6e9ec;--muted:#9aa4ae;--line:#30363c;
+--bad:#ff9d94;--bad-bg:#4a1d19;--warn:#f3c078;--warn-bg:#46300f;--ok:#8fd0ea;--ok-bg:#12394a;
+--good:#8fdcaa;--good-bg:#153a24;--na:#b3bcc5;--na-bg:#2b3036}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:26px;margin:0 0 4px}
+h2{font-size:18px;margin:36px 0 12px}
+h3{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:18px 0 6px}
+.sub{color:var(--muted);margin:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card .n{font-size:30px;font-weight:650;line-height:1.1}
+.card .l{font-size:13px;margin-top:6px}
+.card .p{color:var(--muted);font-size:13px}
+.b{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap}
+.bad,.high{color:var(--bad);background:var(--bad-bg)}
+.warn,.medium{color:var(--warn);background:var(--warn-bg)}
+.ok,.low{color:var(--ok);background:var(--ok-bg)}
+.good{color:var(--good);background:var(--good-bg)}
+.na,.info{color:var(--na);background:var(--na-bg)}
+.tools{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+input{flex:1;min-width:200px}
+.svc{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:8px}
+.svc summary{display:grid;grid-template-columns:minmax(180px,2fr) 70px 1fr 1fr 90px;gap:10px;align-items:center;padding:11px 16px;cursor:pointer;list-style:none}
+.svc summary::-webkit-details-marker{display:none}
+.svc summary:focus-visible{outline:2px solid var(--ok);outline-offset:2px;border-radius:10px}
+.addr{font-weight:600;overflow-wrap:anywhere}
+.ip,.small{color:var(--muted);font-size:13px}
+.head{display:grid;grid-template-columns:minmax(180px,2fr) 70px 1fr 1fr 90px;gap:10px;padding:0 16px 6px;color:var(--muted);font-size:12.5px;text-transform:uppercase;letter-spacing:.04em}
+.body{border-top:1px solid var(--line);padding:6px 16px 16px}
+.algos{display:flex;flex-wrap:wrap;gap:6px}
+.algo{border:1px solid var(--line);border-radius:8px;padding:3px 8px;font:13px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.algo .b{font-family:system-ui,sans-serif;font-size:11.5px;margin-left:4px}
+.algo.weak{border-color:var(--bad)}
+.find{border-left:3px solid var(--line);padding:4px 0 4px 12px;margin:10px 0}
+.find p{margin:2px 0}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+td,th{text-align:left;padding:5px 10px 5px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+th{color:var(--muted);font-weight:600}
+footer{margin-top:40px;color:var(--muted);font-size:13.5px}
+@media (max-width:700px){.head{display:none}.svc summary{grid-template-columns:1fr 1fr}.addr{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<main>
+<h1>Relatório de exposição pós-quântica</h1>
+<p class="sub">{{.Total}} serviço(s) varrido(s), {{.Assessed}} avaliado(s) · {{.Start}} a {{.End}} · pqcscan {{.Version}}</p>
+
+<h2>Resumo executivo</h2>
+<h3>Troca de chaves — risco de "colher agora, decifrar depois"</h3>
+<div class="cards">
+{{range .Kex}}<div class="card"><div class="n">{{.N}}</div><div class="p">{{.Pct}}% dos serviços</div><div class="l"><span class="b {{.Class}}">{{.Label}}</span></div></div>
+{{end}}</div>
+<h3>Autenticação (certificados e chaves de host)</h3>
+<div class="cards">
+{{range .Auth}}<div class="card"><div class="n">{{.N}}</div><div class="p">{{.Pct}}% dos serviços</div><div class="l"><span class="b {{.Class}}">{{.Label}}</span></div></div>
+{{end}}</div>
+<h3>Achados por severidade</h3>
+<div class="cards">
+{{range .Severity}}<div class="card"><div class="n">{{.N}}</div><div class="l"><span class="b {{.Class}}">{{.Label}}</span></div></div>
+{{end}}</div>
+
+<h2>Serviços</h2>
+<div class="tools">
+<input id="q" type="search" placeholder="Filtrar por host, IP ou algoritmo" aria-label="Filtrar serviços">
+<select id="st" aria-label="Filtrar por situação da troca de chaves">
+<option value="">Todas as situações</option>
+<option value="vulnerable">Vulnerável</option>
+<option value="hybrid">Híbrido</option>
+<option value="pqc">PQC</option>
+<option value="not_assessed">Não avaliado</option>
+</select>
+</div>
+<div class="head"><span>Serviço</span><span>Protocolo</span><span>Troca de chaves</span><span>Autenticação</span><span>Achados</span></div>
+{{range .Services}}
+<details class="svc" data-status="{{.KexStatus}}">
+<summary>
+<span class="addr">{{.Addr}}{{if .IP}} <span class="ip">{{.IP}}</span>{{end}}</span>
+<span>{{if .Proto}}{{.Proto}}{{else}}—{{end}}</span>
+<span><span class="b {{.Kex.Class}}">{{.Kex.Label}}</span></span>
+<span><span class="b {{.Auth.Class}}">{{.Auth.Label}}</span></span>
+<span class="small">{{len .Findings}} achado(s)</span>
+</summary>
+<div class="body">
+{{if .Error}}<p>Não foi possível avaliar este serviço: <code>{{.Error}}</code></p>{{end}}
+{{if .Banner}}<p class="small">Identificação: <code>{{.Banner}}</code></p>{{end}}
+{{if .Versions}}<p class="small">Versões aceitas: {{.Versions}}</p>{{end}}
+{{if .Findings}}<h3>Achados</h3>
+{{range .Findings}}<div class="find"><p><span class="b {{.Severity}}">{{.SevLabel}}</span> <strong>{{.Title}}</strong> <span class="small">{{.ID}}</span></p><p>{{.Detail}}</p><p><strong>Recomendação:</strong> {{.Recommendation}}</p></div>
+{{end}}{{end}}
+{{range .Groups}}{{if .Algos}}<h3>{{.Title}}</h3>
+<div class="algos">{{range .Algos}}<span class="algo{{if .Weak}} weak{{end}}"{{if .Weak}} title="{{.Weak}}"{{end}}>{{.Name}}<span class="b {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Weak}}<span class="b bad">fraco</span>{{end}}</span>{{end}}</div>
+{{end}}{{end}}
+{{if .Certs}}<h3>Cadeia de certificados</h3>
+<table><tr><th>Titular</th><th>Emissor</th><th>Chave</th><th>Assinatura</th><th>Validade</th></tr>
+{{range .Certs}}<tr><td>{{.Subject}}</td><td>{{.Issuer}}</td><td>{{.KeyAlg}}{{if .KeyBits}} {{.KeyBits}}{{end}}</td><td>{{.SigAlg}}</td><td>{{.NotAfter.Format "2006-01-02"}}</td></tr>
+{{end}}</table>{{end}}
+</div>
+</details>
+{{else}}<p>Nenhum serviço no arquivo de varredura.</p>
+{{end}}
+<p id="none" hidden>Nenhum serviço corresponde ao filtro.</p>
+
+<footer>
+<h2>Metodologia e limitações</h2>
+<p>Cada serviço recebeu apenas inícios de handshake: nenhum dado de aplicação foi enviado e nenhuma autenticação foi tentada. Um algoritmo só é listado quando o servidor o selecionou (TLS) ou o anunciou (SSH).</p>
+<p><strong>Vulnerável</strong>: nenhuma troca de chaves híbrida ou pós-quântica aceita; o tráfego pode ser gravado hoje e decifrado quando houver um computador quântico capaz. <strong>Híbrido</strong>: aceita troca que combina um algoritmo clássico com ML-KEM ou equivalente. <strong>PQC</strong>: aceita troca puramente pós-quântica.</p>
+<p>O relatório reflete o que o servidor expõe na rede, do ponto de onde a varredura foi feita. Não avalia a qualidade da implementação, a configuração de clientes, nem criptografia de dados em repouso. Grupos e algoritmos fora das tabelas da ferramenta não são detectados.</p>
+</footer>
+</main>
+<script>
+(function(){
+var q=document.getElementById('q'),st=document.getElementById('st'),none=document.getElementById('none');
+var rows=[].slice.call(document.querySelectorAll('.svc'));
+function apply(){
+var t=q.value.trim().toLowerCase(),s=st.value,shown=0;
+rows.forEach(function(r){
+var ok=(!s||r.dataset.status===s)&&(!t||r.textContent.toLowerCase().indexOf(t)>=0);
+r.hidden=!ok;if(ok)shown++;
+});
+none.hidden=shown>0||rows.length===0;
+}
+q.addEventListener('input',apply);st.addEventListener('change',apply);
+})();
+</script>
+</body>
+</html>

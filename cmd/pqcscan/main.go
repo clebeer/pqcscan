@@ -1,0 +1,231 @@
+// pqcscan varre servidores TLS e SSH, gera um inventário criptográfico (CBOM)
+// e um relatório de exposição pós-quântica.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"time"
+
+	"pqcscan/internal/assess"
+	"pqcscan/internal/cbom"
+	"pqcscan/internal/model"
+	"pqcscan/internal/report"
+	"pqcscan/internal/scan"
+)
+
+const usage = `pqcscan ` + scan.Version + ` — inventário criptográfico e exposição pós-quântica de servidores TLS/SSH
+
+Uso:
+  pqcscan scan   -T alvos.txt | -t host:porta ...  -o scan.json [--concurrency 50] [--timeout 5s]
+  pqcscan cbom   -i scan.json -o cbom.cdx.json
+  pqcscan report -i scan.json -o relatorio.html [--csv achados.csv]
+
+Alvos: host, host:porta, [ipv6]:porta; prefixos tls:// e ssh:// forçam o protocolo.
+Sem porta assume 443 (22 com ssh://). Use "-" como arquivo para stdin/stdout.
+
+Varra apenas sistemas para os quais você tem autorização.
+`
+
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func main() {
+	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	var ue usageError
+	switch {
+	case err == nil:
+	case errors.Is(err, flag.ErrHelp):
+	case errors.As(err, &ue):
+		fmt.Fprintf(os.Stderr, "erro: %v\n\n%s", err, usage)
+		os.Exit(2)
+	default:
+		fmt.Fprintf(os.Stderr, "erro: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return usageError{"informe um comando"}
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, usage) }
+	switch args[0] {
+	case "scan":
+		var targets multi
+		file := fs.String("T", "", "arquivo com um alvo por linha")
+		out := fs.String("o", "scan.json", "arquivo de saída")
+		conc := fs.Int("concurrency", 50, "alvos varridos em paralelo")
+		timeout := fs.Duration("timeout", 5*time.Second, "tempo limite por conexão")
+		fs.Var(&targets, "t", "alvo (pode repetir)")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *conc < 1 || *timeout <= 0 {
+			return usageError{"--concurrency e --timeout devem ser positivos"}
+		}
+		var list []model.Target
+		seen := map[model.Target]bool{}
+		add := func(ts ...model.Target) {
+			for _, t := range ts {
+				if !seen[t] {
+					seen[t] = true
+					list = append(list, t)
+				}
+			}
+		}
+		for _, s := range targets {
+			t, err := scan.ParseTarget(s)
+			if err != nil {
+				return usageError{err.Error()}
+			}
+			add(t)
+		}
+		if *file != "" {
+			r, closeFn, err := openIn(*file, stdin)
+			if err != nil {
+				return err
+			}
+			ts, err := scan.ReadTargets(r)
+			closeFn()
+			if err != nil {
+				return fmt.Errorf("%s: %w", *file, err)
+			}
+			add(ts...)
+		}
+		if len(list) == 0 {
+			return usageError{"nenhum alvo informado (use -t ou -T)"}
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		res := scan.Run(ctx, list, scan.Options{Concurrency: *conc, Timeout: *timeout}, func(done, total int, r model.ServiceResult) {
+			status := r.Proto
+			if r.Error != "" {
+				status = "erro: " + r.Error
+			}
+			fmt.Fprintf(stderr, "[%d/%d] %s — %s\n", done, total, r.Target.Addr(), status)
+		})
+		counts := map[assess.Status]int{}
+		for _, r := range res.Results {
+			counts[assess.Assess(r).KexStatus]++
+		}
+		fmt.Fprintf(stderr, "\n%d alvo(s): %d vulnerável(is), %d híbrido(s), %d PQC, %d não avaliado(s)\n", len(list),
+			counts[assess.StatusVulnerable], counts[assess.StatusHybrid], counts[assess.StatusPQC], counts[assess.StatusNotAssessed])
+		data, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeOut(*out, stdout, append(data, '\n'))
+
+	case "cbom":
+		in := fs.String("i", "scan.json", "arquivo de varredura")
+		out := fs.String("o", "cbom.cdx.json", "arquivo de saída")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		s, err := load(*in, stdin)
+		if err != nil {
+			return err
+		}
+		data, err := cbom.Generate(s)
+		if err != nil {
+			return err
+		}
+		return writeOut(*out, stdout, append(data, '\n'))
+
+	case "report":
+		in := fs.String("i", "scan.json", "arquivo de varredura")
+		out := fs.String("o", "relatorio.html", "arquivo HTML de saída")
+		csvOut := fs.String("csv", "", "arquivo CSV de achados (opcional)")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		s, err := load(*in, stdin)
+		if err != nil {
+			return err
+		}
+		var buf strings.Builder
+		if err := report.HTML(&buf, s); err != nil {
+			return err
+		}
+		if err := writeOut(*out, stdout, []byte(buf.String())); err != nil {
+			return err
+		}
+		if *csvOut != "" {
+			buf.Reset()
+			if err := report.CSV(&buf, s); err != nil {
+				return err
+			}
+			return writeOut(*csvOut, stdout, []byte(buf.String()))
+		}
+		return nil
+
+	case "-h", "--help", "help":
+		fmt.Fprint(stdout, usage)
+		return nil
+	case "version", "--version":
+		fmt.Fprintln(stdout, scan.Version)
+		return nil
+	}
+	return usageError{fmt.Sprintf("comando desconhecido: %q", args[0])}
+}
+
+func parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return usageError{err.Error()}
+	}
+	if fs.NArg() > 0 {
+		return usageError{fmt.Sprintf("argumento inesperado: %q", fs.Arg(0))}
+	}
+	return nil
+}
+
+func openIn(path string, stdin io.Reader) (io.Reader, func(), error) {
+	if path == "-" {
+		return stdin, func() {}, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, func() { f.Close() }, nil
+}
+
+func load(path string, stdin io.Reader) (model.ScanFile, error) {
+	var s model.ScanFile
+	r, closeFn, err := openIn(path, stdin)
+	if err != nil {
+		return s, err
+	}
+	defer closeFn()
+	if err := json.NewDecoder(r).Decode(&s); err != nil {
+		return s, fmt.Errorf("%s: arquivo de varredura inválido: %w", path, err)
+	}
+	return s, nil
+}
+
+func writeOut(path string, stdout io.Writer, data []byte) error {
+	if path == "-" {
+		_, err := stdout.Write(data)
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
