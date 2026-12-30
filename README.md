@@ -75,6 +75,25 @@ o observado na rede. Um endpoint que o token não pode ler não derruba a zona:
 vira o achado `CF-NOT-READ` e os itens correspondentes ficam sem avaliação.
 Não entram WAF, regras de firewall, membros da conta, Zero Trust nem Workers.
 
+## Script para o Nmap (NSE)
+
+O arquivo [nse/pqc-enum.nse](nse/pqc-enum.nse) aplica a mesma técnica dentro do Nmap, para quem já usa o Nmap no dia a dia e quer a situação PQC junto com o resto da varredura. Ele não gera CBOM nem relatório; para isso, use o `pqcscan`.
+
+```bash
+nmap -p 443,22 --script ./nse/pqc-enum.nse exemplo.com.br
+```
+
+Em portas fora do padrão, acrescente `-sV` para o Nmap reconhecer o serviço como TLS ou SSH. Para enviar só as sondas pós-quânticas (7 conexões por porta em vez de 16), use `--script-args pqc-enum.classical=false`. Para instalar de forma permanente, copie o arquivo para a pasta `scripts` do Nmap e rode `nmap --script-updatedb`.
+
+Como funciona:
+
+- **TLS**: um ClientHello de TLS 1.3 por grupo, oferecendo só aquele grupo e com `key_share` vazio. O servidor só é considerado compatível se responder escolhendo o grupo (HelloRetryRequest). Um handshake de TLS 1.2 verifica se conexões anteriores ao 1.3, sempre clássicas, ainda são aceitas. O certificado do servidor classifica a autenticação.
+- **SSH**: lê o banner e o `KEXINIT` do servidor e classifica os algoritmos anunciados.
+
+A saída usa as mesmas situações (`pqc`, `hybrid`, `vulnerable`, `not assessed`) e os mesmos identificadores de achado do `pqcscan`, e também sai estruturada no XML do Nmap (`-oX`). Só são enviadas aberturas de handshake: o script não autentica e não envia dados de aplicação. Sondas sem resposta marcam o resultado como incompleto, sem concluir que o servidor é vulnerável.
+
+Diferenças em relação ao `pqcscan`: o script testa menos grupos (7 pós-quânticos e 7 clássicos), não enumera suites nem versões antigas do TLS, lê só o certificado do servidor (não a cadeia) e não avalia cifras e MACs fracos.
+
 ## O que é coletado
 
 - **TLS:** versões aceitas (1.0 a 1.3), cipher suites por versão, grupos de
